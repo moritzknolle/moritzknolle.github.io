@@ -104,8 +104,9 @@
             b * dome + 0.12 * Math.sin(1.3 * a + 0.6) + 0.8 * s];
   }
   // Each mesh line is a polyline of short segments; `lv` holds each segment's
-  // step of the edge fade (see place()).
-  var EXTENT = 3.2, STEP = 0.4, SEGS = 48, LEVELS = 16, MESH = [];
+  // step of the edge fade (see place()). The smaller cloud on touch screens
+  // looks just as smooth with half as many segments.
+  var EXTENT = 3.2, STEP = 0.4, SEGS = touch ? 24 : 48, LEVELS = 16, MESH = [];
   function meshLine(along, at) {
     return { along: along, at: at, xs: new Float64Array(SEGS + 1), ys: new Float64Array(SEGS + 1), lv: new Uint8Array(SEGS) };
   }
@@ -198,13 +199,14 @@
     ["Tomasz Wieczorek", "2 November 1987", "Male", "Cystic fibrosis", "T 107 554 286"],
     ["Amara Okonkwo", "23 June 2019", "Female", "Congenital diaphragmatic hernia", "A 930 261 418"],
     ["Rafael Montoya", "9 January 1954", "Male", "Silicosis", "R 665 008 342"],
-    ["Mei-Ling Chow", "30 August 1996", "Female", "Lymphangioleiomyomatosis", "M 218 749 605"],
+    ["Mei-Ling Chow", "30 August 1996", "Female", "Lymphangio\u00adleiomyo\u00admatosis", "M 218 749 605"],
     ["Henrik Aalto", "17 May 1931", "Male", "Severe kyphoscoliosis", "H 353 872 190"],
     ["Leila Haddad", "5 October 1978", "Female", "Pulmonary sarcoidosis", "L 794 120 653"],
     ["Callum Fraser", "11 February 2008", "Male", "Pectus excavatum", "C 541 396 827"],
     ["Nomvula Dlamini", "26 April 1962", "Female", "Post-tuberculosis lung disease", "N 069 485 731"],
     ["Arjun Mehta", "19 December 1948", "Male", "Pleural mesothelioma", "J 876 233 914"]
   ];
+  // (\u00ad marks where a long word may break, with a hyphen, on narrow screens.)
   var FIELDS = ["Date of birth", "Sex", "Diagnosis", "Insurance no."];
   fringe.forEach(function (p, i) { p.patient = PATIENTS[i % PATIENTS.length]; });
 
@@ -271,6 +273,8 @@
       tip.classList.toggle("on", !!hit);
     }
     if (!hit) return;
+    // The visible screen, without any part of the page scrolled out sideways.
+    var vw = doc.clientWidth || window.innerWidth, vh = window.innerHeight;
     var tw = tip.offsetWidth, th = tip.offsetHeight, left, topY;
     if (hot) {
       // A record stays where it appeared, beside its outlier (flipped to the
@@ -278,8 +282,11 @@
       // waves with it.
       if (!changed) return;
       var ax = hot.x, ay = hot.y + dy, gap = 12;
-      left = ax + gap + tw > window.innerWidth - 8 ? ax - gap - tw : ax + gap;
-      topY = ay + gap + th > window.innerHeight - 8 ? ay - gap - th : ay + gap;
+      left = ax + gap + tw > vw - 8 ? ax - gap - tw : ax + gap;
+      topY = ay + gap + th > vh - 8 ? ay - gap - th : ay + gap;
+      // Never past the right or bottom edge either (on narrow screens the
+      // box can be wider than the space on both sides of the outlier).
+      left = Math.min(left, vw - 8 - tw); topY = Math.min(topY, vh - 8 - th);
     } else {
       // The explanation sits still, centred below the cloud: in the space
       // between its lowest point and the name, or just below the cloud where
@@ -288,7 +295,7 @@
       pts.forEach(function (p) { if (p.y > lowest) lowest = p.y; });
       lowest += dy + 4;
       var name = document.querySelector(".hero h1"), below = name ? name.getBoundingClientRect().top : lowest + th + 24;
-      left = Math.min(shape.cx - tw / 2, window.innerWidth - 8 - tw);
+      left = Math.min(shape.cx - tw / 2, vw - 8 - tw);
       topY = Math.max(lowest + 6, (lowest + below - th) / 2);
     }
     tip.style.transform = "translate(" + Math.round(Math.max(8, left)) + "px," + Math.round(Math.max(8, topY)) + "px)";
@@ -492,41 +499,53 @@
   // Advance the waves smoothly; one period takes ~7 s.
   // - Paused while the cloud is a faded background (barely visible there);
   //   the waves resume from where they stopped when scrolling back up.
-  // - Switched off for good if the device struggles: if drawing over the
-  //   first ~1.5 s of motion (at least 10 frames) averages more than 7 ms,
-  //   the cloud stays still.
-  var queued = false, dirty = true, lastWave = 0, lastDraw = 0;
-  var wavesOn = !reduce && !!window.performance, samples = 0, spent = 0, started = 0, judged = false, BUDGET = 7;
+  // - Switched off for good if the device struggles (see judge()).
+  var queued = false, dirty = true, lastWave = 0, lastDraw = 0, lastFrame = 0;
+  var wavesOn = !reduce, gaps = [], judged = reduce, SLOW = 24, maxDpr = 2;
   function request() {
     if (!queued) { queued = true; window.requestAnimationFrame(frame); }
   }
+  // Once the build-up has played, the time from one frame to the next is
+  // taken over the first 40 frames of continuous motion. This covers putting
+  // the picture on the screen, not just the script. If the median frame takes
+  // longer than SLOW ms (under ~40 frames a second), the device is struggling:
+  // the waves stop for good, so the cloud only redraws while scrolling, and
+  // on touch screens the canvas drops to a lower resolution.
+  function judge(now) {
+    if (lastFrame && !(buildUp && now - START < BUILT)) {
+      var gap = now - lastFrame;
+      if (gap < 250) gaps.push(gap);   // longer gaps: the tab was in the background
+      if (gaps.length >= 40) {
+        judged = true;
+        gaps.sort(function (a, b) { return a - b; });
+        if (gaps[20] > SLOW) {
+          wavesOn = false;
+          if (touch) { maxDpr = 1.5; resize(); }
+        }
+      }
+    }
+  }
   function frame(now) {
     queued = false;
+    if (!judged) judge(now);
+    lastFrame = 0;
     readScroll(now);
     var waving = wavesOn && progress < 0.95;
     var animating = (buildUp && now - START < BUILT) || (flashAt >= 0 && now - flashAt < FLASH);
     // When only the waves move, draw at most ~60 times a second.
-    if (!dirty && !animating && waving && now - lastDraw < 15) { request(); return; }
+    if (!dirty && !animating && waving && now - lastDraw < 15) { lastFrame = now; request(); return; }
     if (waving && lastWave) phase += Math.min(now - lastWave, 100) / 1000 * (2 * Math.PI / 7);
     lastWave = waving ? now : 0;
     // A pointer move alone changes nothing on the canvas.
     if (dirty || waving || animating) {
-      var t0 = window.performance ? performance.now() : now;
       draw(now);
       dirty = false; lastDraw = now;
-      if (waving && !judged) {
-        if (!started) started = t0;
-        spent += performance.now() - t0;
-        samples++;
-        if (samples >= 10 && (samples >= 45 || t0 - started > 1500)) {
-          judged = true;
-          if (spent / samples > BUDGET) wavesOn = false;   // too slow: stop for good
-        }
-      }
     }
     // With the points in place, see what is under the pointer.
     if (hoverDirty) hover(now);
-    if ((waving && wavesOn) || animating) request();
+    // Keep going while something moves; the next frame then counts towards
+    // judge().
+    if ((waving && wavesOn) || animating) { lastFrame = now; request(); }
   }
   function redraw() { dirty = true; hoverDirty = true; request(); }
 
@@ -551,7 +570,7 @@
       placedK = -1;
       measurePage();
     }
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
     viewH = canvas.clientHeight || H;
     var bw = Math.round((canvas.clientWidth || W) * dpr), bh = Math.round(viewH * dpr);
     if (canvas.width !== bw || canvas.height !== bh) {

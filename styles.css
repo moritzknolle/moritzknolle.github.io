@@ -38,7 +38,7 @@
     --intro-dot: #8a9099;
     --intro-red: #e66767;
     --intro-flash: #ffffff;
-    --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 .22 0 0 0 -.077'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E");
+    --grain: url("assets/grain.png");
     color-scheme: dark;
   }
 }
@@ -55,13 +55,16 @@
   --intro-dot: #8a9099;
   --intro-red: #e66767;
   --intro-flash: #ffffff;
-  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 .22 0 0 0 -.077'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E");
+  --grain: url("assets/grain.png");
   color-scheme: dark;
 }
 
 /* ------------------------------------------------------------------- base */
 /* Analog film grain over the background in dark mode: a fixed layer of
-   light specks (SVG noise, see --grain), behind the content and the data art.
+   light specks (assets/grain.png, see --grain), behind the content and the
+   data art. The tile is pre-rendered fractal noise (an SVG feTurbulence
+   filter, saved as a 2x image) because phones are slow to compute the filter
+   live.
    The top bar blurs what is behind it, so it carries the same grain, pinned to
    the screen so the two line up. */
 body::before {
@@ -141,9 +144,16 @@ h1, h2, h3 { font-weight: 500; letter-spacing: -0.015em; }
 }
 /* On touch screens a fixed background would be repainted on every scrolled
    frame (and iPhones ignore it). There the bar spans the full width at the
-   top of the screen, so its grain lines up without it. */
+   top of the screen, so its grain lines up without it. The bar also drops
+   its blur there: the blur is recomputed on every frame while the data art
+   animates behind it, and at this opacity it is barely visible anyway. */
 @media (hover: none) and (pointer: coarse) {
-  .topbar { background-attachment: scroll; }
+  .topbar {
+    background-color: color-mix(in srgb, var(--bg) 94%, transparent);
+    background-attachment: scroll;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 .mark {
@@ -165,6 +175,7 @@ h1, h2, h3 { font-weight: 500; letter-spacing: -0.015em; }
 .topbar nav a:hover { color: var(--text); }
 
 #theme-toggle {
+  flex: none;   /* stays round when the bar is tight */
   display: grid;
   place-items: center;
   width: 30px;
@@ -403,6 +414,12 @@ footer {
   .topbar nav { gap: .85rem; font-size: .8rem; }
   .pub-head { flex-direction: column; align-items: flex-start; gap: .25rem; }
 }
+/* Small phones (narrower than 390px): a tighter top bar, so the links and the
+   theme switch fit without making the page scroll sideways. */
+@media (max-width: 389px) {
+  .topbar { gap: .5rem; padding-left: .75rem; padding-right: .75rem; }
+  .topbar nav { gap: .55rem; font-size: .72rem; }
+}
 
 /* ------------------------------------------------------------ data art */
 /* Homepage background (data-art.js): a fixed canvas behind the content, drawn
@@ -427,7 +444,7 @@ footer {
   left: 0;
   z-index: 20;
   pointer-events: none;
-  max-width: 16rem;
+  max-width: min(16rem, calc(100vw - 16px));   /* never wider than a phone screen */
   padding: .55rem .7rem;
   background: var(--surface);
   color: var(--text);
@@ -443,11 +460,11 @@ footer {
 .art-tip.on { opacity: 1; visibility: visible; transition-delay: 0s; }
 /* The explanation of the cloud: plain text without a box, wide enough to
    fit in two lines between the cloud and the name. */
-.art-tip-about { max-width: 26rem; padding: 0; background: none; border: 0; border-radius: 0; box-shadow: none; color: var(--muted); text-align: center; }
+.art-tip-about { max-width: min(26rem, calc(100vw - 16px)); padding: 0; background: none; border: 0; border-radius: 0; box-shadow: none; color: var(--muted); text-align: center; }
 .art-tip-title { font-weight: 600; margin-bottom: .3rem; }
-.art-tip dl { display: grid; grid-template-columns: auto 1fr; gap: .1rem .7rem; margin: 0; }
+.art-tip dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .1rem .7rem; margin: 0; }
 .art-tip dt { color: var(--muted); white-space: nowrap; }
-.art-tip dd { margin: 0; }
+.art-tip dd { margin: 0; overflow-wrap: anywhere; hyphens: auto; -webkit-hyphens: auto; }   /* long diagnoses break inside the box */
 .art-tip-note { margin-top: .4rem; padding-top: .35rem; border-top: 1px solid var(--rule); color: var(--intro-red); }
 @media (prefers-reduced-motion: reduce) { .art-tip { transition: none; } }
 
@@ -456,10 +473,13 @@ footer {
 html.art-hero .hero { padding-top: 66vh; padding-top: 66svh; }
 
 /* The contact address that runs away from the pointer (main.js). Transforms
-   need a block-level box; while it is away it floats above the page. */
+   need a block-level box; while it is away it floats above the page. The
+   dash eases out without overshooting, so it stops exactly in the free spot
+   it picked; .shy-blink fades it out when it moves by vanishing instead. */
 .shy {
   display: inline-block;
   position: relative;
-  transition: transform .38s cubic-bezier(.2, .9, .3, 1.15);
+  transition: transform .38s cubic-bezier(.2, .9, .3, 1), opacity .13s ease;
 }
 .shy-out { z-index: 4; }
+.shy-blink { opacity: 0; }
