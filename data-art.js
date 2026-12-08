@@ -11,6 +11,10 @@
    sparse tail.
    With reduced motion the cloud is a still, faint background from the start.
 
+   The cloud can be explored with the pointer: over the cloud a small text box
+   says what it shows, and over a red outlier it lists that (fictional)
+   patient's personal data. On touch devices a tap does the same.
+
    The cloud is drawn on a canvas and redrawn at most once per frame, only
    while something changes (scrolling, the waves or the build-up), so it stays
    smooth on phones. */
@@ -141,6 +145,8 @@
     return ease(Math.min(1, Math.max(0, (k - range[0]) / (range[1] - range[0]))));
   }
   var W = 0, H = 0, sxEnd, placedK = -1, placedPhase = -1;
+  // The cloud's current centre, spread and tilt, kept for the pointer (see hover).
+  var shape = { cx: 0, cy: 0, sx: 1, sy: 1, ct: 1, st: 0 };
   // Positions only change with the transition and the waves; scrolling past
   // it only moves the view, so the points and mesh are placed again only then.
   function place(k) {
@@ -157,6 +163,7 @@
     // At first the cloud sits in the empty space above the hero (40% of the
     // screen height); as it zooms it moves to the centre of the screen.
     var cx = W / 2, cy = H * (0.4 + 0.1 * zoom);
+    shape.cx = cx; shape.cy = cy; shape.sx = sx; shape.sy = sy; shape.ct = ct; shape.st = st;
     // Points and mesh both sit on the warped sheet.
     pts.forEach(function (p) {
       var w = warp(p.a, p.b), u = w[0] * sx, v = w[1] * sy;
@@ -181,6 +188,139 @@
         if (j) line.lv[j - 1] = Math.round(LEVELS * fadeAt((line.xs[j] + line.xs[j - 1]) / 2, (line.ys[j] + line.ys[j - 1]) / 2));
       }
     });
+  }
+
+  /* --------------------------------------------------------------- hover */
+  // The red outliers stand for patients at high privacy risk. Each gets a
+  // made-up record of the kind of personal data that is at stake.
+  var PATIENTS = [
+    ["Ingrid Solheim", "14 March 1939", "Female", "Dextrocardia with situs inversus", "K 482 913 077"],
+    ["Tomasz Wieczorek", "2 November 1987", "Male", "Cystic fibrosis", "T 107 554 286"],
+    ["Amara Okonkwo", "23 June 2019", "Female", "Congenital diaphragmatic hernia", "A 930 261 418"],
+    ["Rafael Montoya", "9 January 1954", "Male", "Silicosis", "R 665 008 342"],
+    ["Mei-Ling Chow", "30 August 1996", "Female", "Lymphangioleiomyomatosis", "M 218 749 605"],
+    ["Henrik Aalto", "17 May 1931", "Male", "Severe kyphoscoliosis", "H 353 872 190"],
+    ["Leila Haddad", "5 October 1978", "Female", "Pulmonary sarcoidosis", "L 794 120 653"],
+    ["Callum Fraser", "11 February 2008", "Male", "Pectus excavatum", "C 541 396 827"],
+    ["Nomvula Dlamini", "26 April 1962", "Female", "Post-tuberculosis lung disease", "N 069 485 731"],
+    ["Arjun Mehta", "19 December 1948", "Male", "Pleural mesothelioma", "J 876 233 914"]
+  ];
+  var FIELDS = ["Date of birth", "Sex", "Diagnosis", "Insurance no."];
+  fringe.forEach(function (p, i) { p.patient = PATIENTS[i % PATIENTS.length]; });
+
+  var tip = document.createElement("div");
+  tip.className = "art-tip";
+  tip.setAttribute("aria-hidden", "true");
+  document.body.appendChild(tip);
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text) n.textContent = text;
+    return n;
+  }
+  function fillTip(p) {
+    tip.textContent = "";
+    if (!p) {
+      tip.appendChild(el("div", "", "A data distribution: each dot is one patient's record. Patients drawn in red experience high privacy risk."));
+      return;
+    }
+    tip.appendChild(el("div", "art-tip-title", p.patient[0]));
+    var dl = el("dl");
+    FIELDS.forEach(function (label, i) {
+      dl.appendChild(el("dt", "", label));
+      dl.appendChild(el("dd", "", p.patient[i + 1]));
+    });
+    tip.appendChild(dl);
+    tip.appendChild(el("div", "art-tip-note", "High privacy risk · fictional patient"));
+  }
+
+  // `pointer` is where the mouse is, or where the last tap was. `hot` is the
+  // red outlier under it; `shown` is what the text box holds: an outlier,
+  // "about" for the explanation of the cloud, or null when hidden.
+  var pointer = null, hot = null, shown = null, hoverDirty = false;
+  function hover(now) {
+    hoverDirty = false;
+    var hit = null, dy = -pageFrac * H;
+    if (pointer) {
+      // The art lies behind the page, so it only reacts where the pointer is
+      // over empty space rather than over text, links or the top bar.
+      var under = document.elementFromPoint(pointer.x, pointer.y);
+      var free = !under || (under.matches && under.matches("html, body, main, section"));
+      var x = pointer.x, y = pointer.y - dy;
+      var reach = pointer.touch ? 22 : 12, best = reach * reach;
+      if (free && !(buildUp && now - START < RED_AT + 450)) fringe.forEach(function (p) {
+        var d = (p.x - x) * (p.x - x) + (p.y - y) * (p.y - y);
+        if (d < best) { best = d; hit = p; }
+      });
+      // The explanation shows over the cloud (within ~2.7 SD of its centre)
+      // while it is still the picture at the top of the page, not once it
+      // has become the background.
+      if (!hit && free && progress < 0.3) {
+        var dx = x - shape.cx, dv = y - shape.cy;
+        var fu = (dx * shape.ct + dv * shape.st) / (2.7 * shape.sx), fv = (dv * shape.ct - dx * shape.st) / (2.7 * shape.sy);
+        if (fu * fu + fv * fv < 1) hit = "about";
+      }
+    }
+    var next = hit && hit !== "about" ? hit : null;
+    if (next !== hot) { hot = next; dirty = true; request(); }
+    var changed = hit !== shown;
+    if (changed) {
+      shown = hit;
+      if (hit) fillTip(hot);
+      tip.classList.toggle("art-tip-about", hit === "about");
+      tip.classList.toggle("on", !!hit);
+    }
+    if (!hit) return;
+    var tw = tip.offsetWidth, th = tip.offsetHeight, left, topY;
+    if (hot) {
+      // A record stays where it appeared, beside its outlier (flipped to the
+      // other side where it would leave the screen), instead of riding the
+      // waves with it.
+      if (!changed) return;
+      var ax = hot.x, ay = hot.y + dy, gap = 12;
+      left = ax + gap + tw > window.innerWidth - 8 ? ax - gap - tw : ax + gap;
+      topY = ay + gap + th > window.innerHeight - 8 ? ay - gap - th : ay + gap;
+    } else {
+      // The explanation sits still, centred below the cloud: in the space
+      // between its lowest point and the name, or just below the cloud where
+      // that space is too small.
+      var lowest = 0;
+      pts.forEach(function (p) { if (p.y > lowest) lowest = p.y; });
+      lowest += dy + 4;
+      var name = document.querySelector(".hero h1"), below = name ? name.getBoundingClientRect().top : lowest + th + 24;
+      left = Math.min(shape.cx - tw / 2, window.innerWidth - 8 - tw);
+      topY = Math.max(lowest + 6, (lowest + below - th) / 2);
+    }
+    tip.style.transform = "translate(" + Math.round(Math.max(8, left)) + "px," + Math.round(Math.max(8, topY)) + "px)";
+  }
+  function point(e) {
+    var isTouch = e.pointerType ? e.pointerType === "touch" : touch;
+    // The mouse hovers; a finger taps (its moves are scrolling).
+    if (e.type === "pointermove" && isTouch) return;
+    if (e.type === "click" && !isTouch) return;
+    pointer = { x: e.clientX, y: e.clientY, touch: isTouch };
+    hoverDirty = true; request();
+  }
+  // A tap is a touch that lifts again quickly without moving; a touch that
+  // moves scrolls the page instead (and the browser cancels it). Taps are
+  // read from pointer events rather than clicks because iPhones send no click
+  // for taps on plain text or empty space.
+  var down = null;
+  function tapStart(e) {
+    down = e.pointerType === "touch" ? { x: e.clientX, y: e.clientY, t: e.timeStamp } : null;
+  }
+  function tapEnd(e) {
+    if (!down || e.pointerType !== "touch") return;
+    var still = Math.abs(e.clientX - down.x) + Math.abs(e.clientY - down.y) < 12, quick = e.timeStamp - down.t < 600;
+    down = null;
+    if (still && quick) {
+      pointer = { x: e.clientX, y: e.clientY, touch: true };
+      hoverDirty = true; request();
+    }
+  }
+  function unpoint() {
+    if (!pointer) return;
+    pointer = null; hoverDirty = true; request();
   }
 
   /* ---------------------------------------------------------------- draw */
@@ -290,6 +430,20 @@
       outlierCircles(ctx, 3.3);
       ctx.fill();
     }
+    // The outlier under the pointer stands out at full strength, with a ring.
+    if (hot) {
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = colour.red;
+      ctx.beginPath();
+      ctx.arc(hot.x, hot.y, 4.2, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.globalAlpha = 0.7;
+      ctx.strokeStyle = colour.red;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(hot.x, hot.y, 9, 0, 2 * Math.PI);
+      ctx.stroke();
+    }
     // During the build-up a small ring marks each outlier, then spreads out
     // and fades as the outlier turns red.
     if (building) {
@@ -355,21 +509,26 @@
     if (!dirty && !animating && waving && now - lastDraw < 15) { request(); return; }
     if (waving && lastWave) phase += Math.min(now - lastWave, 100) / 1000 * (2 * Math.PI / 7);
     lastWave = waving ? now : 0;
-    var t0 = performance.now();
-    draw(now);
-    dirty = false; lastDraw = now;
-    if (waving && !judged) {
-      if (!started) started = t0;
-      spent += performance.now() - t0;
-      samples++;
-      if (samples >= 10 && (samples >= 45 || t0 - started > 1500)) {
-        judged = true;
-        if (spent / samples > BUDGET) wavesOn = false;   // too slow: stop for good
+    // A pointer move alone changes nothing on the canvas.
+    if (dirty || waving || animating) {
+      var t0 = window.performance ? performance.now() : now;
+      draw(now);
+      dirty = false; lastDraw = now;
+      if (waving && !judged) {
+        if (!started) started = t0;
+        spent += performance.now() - t0;
+        samples++;
+        if (samples >= 10 && (samples >= 45 || t0 - started > 1500)) {
+          judged = true;
+          if (spent / samples > BUDGET) wavesOn = false;   // too slow: stop for good
+        }
       }
     }
+    // With the points in place, see what is under the pointer.
+    if (hoverDirty) hover(now);
     if ((waving && wavesOn) || animating) request();
   }
-  function redraw() { dirty = true; request(); }
+  function redraw() { dirty = true; hoverDirty = true; request(); }
 
   function measurePage() { pageMax = Math.max(1, doc.scrollHeight - H); }
   function resize() {
@@ -405,6 +564,22 @@
 
   /* -------------------------------------------------------------- events */
   if (!reduce) window.addEventListener("scroll", redraw, { passive: true });
+  // The pointer: hovering with a mouse, tapping with a finger. A tapped text
+  // box goes away with the next scroll.
+  if (window.PointerEvent) {
+    window.addEventListener("pointermove", point, { passive: true });
+    window.addEventListener("pointerdown", tapStart, { passive: true });
+    window.addEventListener("pointerup", tapEnd, { passive: true });
+    window.addEventListener("pointercancel", function () { down = null; }, { passive: true });
+  } else {
+    window.addEventListener("mousemove", point, { passive: true });
+    window.addEventListener("click", point);
+  }
+  window.addEventListener("scroll", function () {
+    if (pointer && pointer.touch) unpoint(); else if (pointer) { hoverDirty = true; request(); }
+  }, { passive: true });
+  doc.addEventListener("mouseleave", unpoint);
+  window.addEventListener("blur", unpoint);
   window.addEventListener("resize", resize);
   // The page height changes as fonts and content load.
   if (window.ResizeObserver) new ResizeObserver(function () { measurePage(); redraw(); }).observe(document.body);

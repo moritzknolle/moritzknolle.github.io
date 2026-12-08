@@ -38,6 +38,7 @@
     --intro-dot: #8a9099;
     --intro-red: #e66767;
     --intro-flash: #ffffff;
+    --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 .22 0 0 0 -.077'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E");
     color-scheme: dark;
   }
 }
@@ -54,10 +55,29 @@
   --intro-dot: #8a9099;
   --intro-red: #e66767;
   --intro-flash: #ffffff;
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 .22 0 0 0 -.077'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E");
   color-scheme: dark;
 }
 
 /* ------------------------------------------------------------------- base */
+/* Analog film grain over the background in dark mode: a fixed layer of
+   light specks (SVG noise, see --grain), behind the content and the data art.
+   The top bar blurs what is behind it, so it carries the same grain, pinned to
+   the screen so the two line up. */
+body::before {
+  content: "";
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100vh;
+  height: 100lvh;   /* as tall as the largest viewport, so it does not resize while a phone's address bar hides */
+  z-index: -2;
+  pointer-events: none;
+  background-image: var(--grain, none);
+  background-size: 160px 160px;
+}
+
 *, *::before, *::after { box-sizing: border-box; }
 
 html { -webkit-text-size-adjust: 100%; }
@@ -114,7 +134,16 @@ h1, h2, h3 { font-weight: 500; letter-spacing: -0.015em; }
   margin: 0 auto;
   padding: 1rem var(--gutter);
   background: color-mix(in srgb, var(--bg) 88%, transparent);
+  background-image: var(--grain, none);
+  background-size: 160px 160px;
+  background-attachment: fixed;
   backdrop-filter: saturate(160%) blur(10px);
+}
+/* On touch screens a fixed background would be repainted on every scrolled
+   frame (and iPhones ignore it). There the bar spans the full width at the
+   top of the screen, so its grain lines up without it. */
+@media (hover: none) and (pointer: coarse) {
+  .topbar { background-attachment: scroll; }
 }
 
 .mark {
@@ -390,6 +419,47 @@ footer {
   pointer-events: none;
 }
 
+/* Text box shown when the pointer is over the data art: what the cloud shows,
+   or a red outlier's (fictional) patient record. Placed by data-art.js. */
+.art-tip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 20;
+  pointer-events: none;
+  max-width: 16rem;
+  padding: .55rem .7rem;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .08);
+  font-size: .78rem;
+  line-height: 1.45;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity .15s ease, visibility 0s .15s;
+}
+.art-tip.on { opacity: 1; visibility: visible; transition-delay: 0s; }
+/* The explanation of the cloud: plain text without a box, wide enough to
+   fit in two lines between the cloud and the name. */
+.art-tip-about { max-width: 26rem; padding: 0; background: none; border: 0; border-radius: 0; box-shadow: none; color: var(--muted); text-align: center; }
+.art-tip-title { font-weight: 600; margin-bottom: .3rem; }
+.art-tip dl { display: grid; grid-template-columns: auto 1fr; gap: .1rem .7rem; margin: 0; }
+.art-tip dt { color: var(--muted); white-space: nowrap; }
+.art-tip dd { margin: 0; }
+.art-tip-note { margin-top: .4rem; padding-top: .35rem; border-top: 1px solid var(--rule); color: var(--intro-red); }
+@media (prefers-reduced-motion: reduce) { .art-tip { transition: none; } }
+
 /* Empty space above the homepage hero, so the data art has the first
    screen to itself with the name just below it (set by the head script). */
-html.art-hero .hero { padding-top: 60vh; padding-top: 60svh; }
+html.art-hero .hero { padding-top: 66vh; padding-top: 66svh; }
+
+/* The contact address that runs away from the pointer (main.js). Transforms
+   need a block-level box; while it is away it floats above the page. */
+.shy {
+  display: inline-block;
+  position: relative;
+  transition: transform .38s cubic-bezier(.2, .9, .3, 1.15);
+}
+.shy-out { z-index: 4; }
