@@ -1,23 +1,27 @@
 /* Homepage data art: a cloud of grey data points drawn from a 2D Gaussian,
    whose outermost points are red.
 
-   At the top of the page the cloud is round and at full strength behind the
-   landing view; on the first visit of a session it builds up from the centre
-   outwards and its outliers turn red. Scrolling down first fades out the
-   mesh, then zooms into the cloud while it stretches into a tall ellipse and
-   fades into a faint background, and once the fade is under way it turns
-   slightly upright (scrolling back up reverses this); further scrolling
-   moves vertically along the distribution, from its dense centre towards its
-   sparse tail.
+   At the top of the page the cloud is round, lies on a wireframe mesh and is
+   at full strength behind the landing view; slow waves travel across it, and
+   on the first visit of a session it builds up from the centre outwards and
+   its outliers turn red. Scrolling down crossfades it into a faint
+   background: the round cloud grows slightly as it fades out, while a tall,
+   upright version of the cloud fades in behind it. Further down the page the
+   background drifts upwards, moving along the distribution from its dense
+   centre towards its sparse tail. Scrolling back up reverses this.
    With reduced motion the cloud is a still, faint background from the start.
 
    The cloud can be explored with the pointer: over the cloud a small text box
    says what it shows, and over a red outlier it lists that (fictional)
    patient's personal data. On touch devices a tap does the same.
 
-   The cloud is drawn on a canvas and redrawn at most once per frame, only
-   while something changes (scrolling, the waves or the build-up), so it stays
-   smooth on phones. */
+   The two pictures are drawn on two canvases. The top one covers only the
+   cloud and is only redrawn while its waves (~30 times a second) or the
+   build-up play, which happens only at the top of the page; the background
+   only when the window size or the theme changes.
+   Scrolling just changes the canvases' opacity, scale and position, which the
+   browser applies without redrawing them, so scrolling stays smooth on
+   phones. */
 (function () {
   "use strict";
 
@@ -36,12 +40,21 @@
     } catch (e) { buildUp = true; }
   }
 
-  var canvas = document.createElement("canvas");
-  canvas.className = "dataart";
-  canvas.setAttribute("aria-hidden", "true");
-  var ctx = canvas.getContext && canvas.getContext("2d");
-  if (!ctx || !window.Path2D) return;
-  document.body.insertBefore(canvas, document.body.firstChild);
+  // Two canvases: `hero`, the picture at the top of the page, over `back`,
+  // the faint background it fades into. With reduced motion only the
+  // background is shown.
+  function canvasFor(cls) {
+    var c = document.createElement("canvas");
+    c.className = "dataart " + cls;
+    c.setAttribute("aria-hidden", "true");
+    return c;
+  }
+  var back = canvasFor("dataart-back"), hero = canvasFor("dataart-hero");
+  var bctx = back.getContext && back.getContext("2d"), hctx = hero.getContext && hero.getContext("2d");
+  if (!bctx || !hctx || !window.Path2D) return;
+  document.body.insertBefore(hero, document.body.firstChild);
+  document.body.insertBefore(back, hero);
+  if (reduce) hero.style.display = "none";
 
   // Colours come from the theme's custom properties in styles.css.
   var colour = {};
@@ -49,9 +62,10 @@
     var cs = getComputedStyle(doc);
     colour.dot = cs.getPropertyValue("--intro-dot").trim() || "#9aa0a6";
     colour.red = cs.getPropertyValue("--intro-red").trim() || "#e34948";
-    colour.flash = cs.getPropertyValue("--intro-flash").trim() || colour.red;
   }
   readColours();
+  // How strongly the background shows, once faded in.
+  function levels() { return narrow.matches ? { grey: 0.06, red: 0.35 } : { grey: 0.09, red: 0.5 }; }
 
   /* ------------------------------------------------------------- points */
   // Seeded generator, so the cloud looks the same on every visit.
@@ -92,20 +106,21 @@
   // The data manifold: a curved sheet the points lie on, drawn as a
   // wireframe mesh. `warp` bends the plane with a gentle dome and a soft
   // ripple; it is applied to both the mesh and the points.
-  // `phase` makes slow waves travel across the sheet: a diagonal wave that
-  // sways the surface sideways, and a faint pulse spreading from the centre.
-  // Because the points are placed on the sheet, they ride the same waves.
-  var phase = 0, waveAmp = 1;
-  function warp(a, b) {
+  // `ph` makes slow waves travel across the sheet: a diagonal wave that sways
+  // the surface sideways, and a faint pulse spreading from the centre, with
+  // strength `amp`. Because the points are placed on the sheet, they ride the
+  // same waves. The background lies on the same sheet, without the waves.
+  var phase = 0;
+  function warp(a, b, ph, amp) {
     var r = Math.sqrt(a * a + b * b);
-    var dome = 1 + 0.18 * Math.exp(-(a * a + b * b) / 2.2) + 0.02 * waveAmp * Math.sin(1.5 * r - 0.8 * phase);
-    var s = 0.035 * waveAmp * Math.sin(1.3 * (0.8 * a + 0.6 * b) - phase);
+    var dome = 1 + 0.18 * Math.exp(-(a * a + b * b) / 2.2) + 0.02 * amp * Math.sin(1.5 * r - 0.8 * ph);
+    var s = 0.035 * amp * Math.sin(1.3 * (0.8 * a + 0.6 * b) - ph);
     return [a * dome + 0.1 * Math.sin(1.1 * b + 0.4) - 0.6 * s,
             b * dome + 0.12 * Math.sin(1.3 * a + 0.6) + 0.8 * s];
   }
   // Each mesh line is a polyline of short segments; `lv` holds each segment's
-  // step of the edge fade (see place()). The smaller cloud on touch screens
-  // looks just as smooth with half as many segments.
+  // step of the edge fade (see placeHero()). The smaller cloud on touch
+  // screens looks just as smooth with half as many segments.
   var EXTENT = 3.2, STEP = 0.4, SEGS = touch ? 24 : 48, LEVELS = 16, MESH = [];
   function meshLine(along, at) {
     return { along: along, at: at, xs: new Float64Array(SEGS + 1), ys: new Float64Array(SEGS + 1), lv: new Uint8Array(SEGS) };
@@ -125,49 +140,62 @@
     };
   }
   var easeOut = cubic(0, 0, 0.58, 1), easeInOut = cubic(0.42, 0, 0.58, 1);
-  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
-
-  /* -------------------------------------------------------------- layout */
-  // `progress` runs from 0 (at the top of the page) to 1 (a faint
-  // background). Along the way four overlapping stages each ease from 0 to 1
-  // over their own share of it:
-  // - grid: the mesh fades out with the first scroll, before the zoom;
-  // - zoom: once the mesh has gone, the cloud grows and stretches into a tall ellipse in one motion
-  //   (one standard deviation ends at 45% of the screen height but only a
-  //   fraction of its width, `sxEnd`), and moves to the centre of the screen;
-  // - fade: it fades into the background from the first scroll, finishing
-  //   before the name has reached the middle of the screen (applied in
-  //   draw());
-  // - twirl: once the fade is under way, the tilt eases out and the cloud
-  //   turns upright.
-  var GRID = [0, 0.15], ZOOM = [0.15, 0.6], FADE = [0, 0.6], TWIRL = [0.2, 1];
   function ease(u) { return u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2; }
   function stage(k, range) {
     return ease(Math.min(1, Math.max(0, (k - range[0]) / (range[1] - range[0]))));
   }
-  var W = 0, H = 0, sxEnd, placedK = -1, placedPhase = -1;
-  // The cloud's current centre, spread and tilt, kept for the pointer (see hover).
+
+  /* -------------------------------------------------------------- layout */
+  // `progress` runs from 0 (at the top of the page) to 1 over the first 60%
+  // of a screen of scrolling. The crossfade eases over FADE of it, finishing
+  // before the name has reached the middle of the screen; meanwhile the top
+  // picture grows by GROW (20%) around the cloud's centre. The waves only
+  // play while the page is at (or within WAVES_UNTIL of) the top: once
+  // scrolling starts the picture holds still, so scrolling never redraws it.
+  var FADE = [0, 0.6], GROW = 0.2, WAVES_UNTIL = 0.05;
+  var W = 0, H = 0, sxEnd, placedPhase = NaN, backPlaced = false;
+  // The top cloud's centre, spread and tilt (see hover), and `box`, the part
+  // of the screen its canvas covers (see shapeHero()).
   var shape = { cx: 0, cy: 0, sx: 1, sy: 1, ct: 1, st: 0 };
-  // Positions only change with the transition and the waves; scrolling past
-  // it only moves the view, so the points and mesh are placed again only then.
-  function place(k) {
-    if (k === placedK && phase === placedPhase) return;
-    placedK = k; placedPhase = phase;
-    var zoom = stage(k, ZOOM), tw = stage(k, TWIRL);
-    // The waves are gentler once the cloud is a large background.
-    waveAmp = 1 - 0.6 * tw;
-    // At the top the cloud is a wide, slightly tilted ellipse.
-    var base = Math.min(W, H) * 0.085;
-    var sx = base * 1.12 + (sxEnd - base * 1.12) * zoom;
-    var sy = base * 0.92 + (H * 0.45 - base * 0.92) * zoom;
-    var tilt = -0.25 * (1 - tw), ct = Math.cos(tilt), st = Math.sin(tilt);
-    // At first the cloud sits in the empty space above the hero (40% of the
-    // screen height); as it zooms it moves to the centre of the screen.
-    var cx = W / 2, cy = H * (0.4 + 0.1 * zoom);
-    shape.cx = cx; shape.cy = cy; shape.sx = sx; shape.sy = sy; shape.ct = ct; shape.st = st;
+  var box = { x: 0, y: 0, w: 1, h: 1 };
+
+  // The top picture: a wide, slightly tilted ellipse in the empty space above
+  // the hero, centred at 40% of the screen height.
+  // Its canvas only covers the cloud, not the whole screen: about a third of
+  // the pixels to clear, fill and put on the screen on every frame of the
+  // waves. The box holds the mesh's visible part (inside the ellipse where it
+  // fades out, plus half a segment) and the points, with room for the waves
+  // (by warp(), they move a point by at most about 0.12 of a standard
+  // deviation each way) and for the rings of the build-up (~20 px).
+  function shapeHero() {
+    var base = Math.min(W, H) * 0.085, sx = base * 1.12, sy = base * 0.92;
+    var tilt = -0.25, ct = Math.cos(tilt), st = Math.sin(tilt);
+    var cx = W / 2, cy = H * 0.4;
+    shape = { cx: cx, cy: cy, sx: sx, sy: sy, ct: ct, st: st };
+    var R = EXTENT * 1.05, hx = Math.hypot(R * sx * ct, R * sy * st), hy = Math.hypot(R * sx * st, R * sy * ct);
+    var x0 = cx - hx, x1 = cx + hx, y0 = cy - hy, y1 = cy + hy;
+    pts.forEach(function (p) {
+      var w = warp(p.a, p.b, 0, 0), u = w[0] * sx, v = w[1] * sy, x = cx + u * ct - v * st, y = cy + u * st + v * ct;
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+    });
+    var pad = 0.12 * (sx + sy) + 1.2 * EXTENT / SEGS * Math.max(sx, sy) + 24;
+    x0 = Math.max(0, Math.floor(x0 - pad)); y0 = Math.max(0, Math.floor(y0 - pad));
+    x1 = Math.min(W, Math.ceil(x1 + pad)); y1 = Math.min(H, Math.ceil(y1 + pad));
+    box = { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) };
+    var s = hero.style;
+    s.left = box.x + "px"; s.top = box.y + "px"; s.width = box.w + "px"; s.height = box.h + "px";
+    // The picture grows around the cloud's centre.
+    s.transformOrigin = (cx - box.x) + "px " + (cy - box.y) + "px";
+  }
+  // Positions only change with the waves (and the window size), so they are
+  // placed again only then.
+  function placeHero() {
+    if (phase === placedPhase) return;
+    placedPhase = phase;
+    var cx = shape.cx, cy = shape.cy, sx = shape.sx, sy = shape.sy, ct = shape.ct, st = shape.st;
     // Points and mesh both sit on the warped sheet.
     pts.forEach(function (p) {
-      var w = warp(p.a, p.b), u = w[0] * sx, v = w[1] * sy;
+      var w = warp(p.a, p.b, phase, 1), u = w[0] * sx, v = w[1] * sy;
       p.x = cx + u * ct - v * st; p.y = cy + u * st + v * ct;
     });
     // The mesh dissolves at its edges: a soft radial fade (opaque centre,
@@ -180,14 +208,26 @@
       var d = Math.sqrt(fu * fu + fv * fv);
       return d < 0.55 ? 1 - 0.2 * d / 0.55 : d < 1 ? 0.8 * (1 - d) / 0.45 : 0;
     }
-    // Once the mesh has faded out, it is no longer placed.
-    if (k < GRID[1]) MESH.forEach(function (line) {
+    MESH.forEach(function (line) {
       for (var j = 0; j <= SEGS; j++) {
         var t = -EXTENT + 2 * EXTENT * j / SEGS;
-        var w = line.along === "a" ? warp(t, line.at) : warp(line.at, t), u = w[0] * sx, v = w[1] * sy;
+        var w = line.along === "a" ? warp(t, line.at, phase, 1) : warp(line.at, t, phase, 1), u = w[0] * sx, v = w[1] * sy;
         line.xs[j] = cx + u * ct - v * st; line.ys[j] = cy + u * st + v * ct;
         if (j) line.lv[j - 1] = Math.round(LEVELS * fadeAt((line.xs[j] + line.xs[j - 1]) / 2, (line.ys[j] + line.ys[j - 1]) / 2));
       }
+    });
+  }
+  // The background: the same cloud, upright and still, stretched into a tall
+  // ellipse (one standard deviation reaches 45% of the screen height but only
+  // `sxEnd` across) and centred on the first screen. Its canvas is a screen
+  // taller than the window, so it can drift up by a screen over the page.
+  function placeBack() {
+    if (backPlaced) return;
+    backPlaced = true;
+    var cx = W / 2, cy = H * 0.5, sy = H * 0.45;
+    pts.forEach(function (p) {
+      var w = warp(p.a, p.b, 0, 0);
+      p.bx = cx + w[0] * sxEnd; p.by = cy + w[1] * sy;
     });
   }
 
@@ -237,34 +277,62 @@
   }
 
   // `pointer` is where the mouse is, or where the last tap was. `hot` is the
-  // red outlier under it; `shown` is what the text box holds: an outlier,
-  // "about" for the explanation of the cloud, or null when hidden.
-  var pointer = null, hot = null, shown = null, hoverDirty = false;
+  // red outlier under it, `hotTop` whether it was found on the top picture
+  // (rather than the background); `shown` is what the text box holds: an
+  // outlier, "about" for the explanation of the cloud, or null when hidden.
+  // The outlier under the pointer is marked by `ring`, a small element over
+  // the canvases, so marking it needs no redraw.
+  var pointer = null, hot = null, hotTop = false, shown = null, hoverDirty = false;
+  var ring = document.createElement("div");
+  ring.className = "art-ring";
+  ring.setAttribute("aria-hidden", "true");
+  document.body.insertBefore(ring, hero.nextSibling);
+
+  // How far the top picture has faded (0–1), how much it has grown, and how
+  // far both pictures have drifted up.
+  function faded() { return reduce ? 1 : stage(progress, FADE); }
+  function drift() { return -pageFrac * H; }
+  // Where a point is on the screen: on the top picture (grown around the
+  // cloud's centre) or on the background, both moved by the drift.
+  function onScreen(p, top) {
+    if (!top) return [p.bx, p.by + drift()];
+    var s = 1 + GROW * faded();
+    return [shape.cx + s * (p.x - shape.cx), shape.cy + s * (p.y - shape.cy) + drift()];
+  }
+  function placeRing() {
+    if (!hot) { ring.classList.remove("on"); return; }
+    var q = onScreen(hot, hotTop);
+    ring.style.transform = "translate(" + q[0].toFixed(1) + "px," + q[1].toFixed(1) + "px)";
+    ring.classList.add("on");
+  }
+
   function hover(now) {
     hoverDirty = false;
-    var hit = null, dy = -pageFrac * H;
+    // Until it has mostly faded, the pointer explores the top picture;
+    // after that, the background.
+    var hit = null, top = !reduce && faded() < 0.5;
     if (pointer) {
       // The art lies behind the page, so it only reacts where the pointer is
       // over empty space rather than over text, links or the top bar.
       var under = document.elementFromPoint(pointer.x, pointer.y);
       var free = !under || (under.matches && under.matches("html, body, main, section"));
-      var x = pointer.x, y = pointer.y - dy;
       var reach = pointer.touch ? 22 : 12, best = reach * reach;
       if (free && !(buildUp && now - START < RED_AT + 450)) fringe.forEach(function (p) {
-        var d = (p.x - x) * (p.x - x) + (p.y - y) * (p.y - y);
+        var q = onScreen(p, top), d = (q[0] - pointer.x) * (q[0] - pointer.x) + (q[1] - pointer.y) * (q[1] - pointer.y);
         if (d < best) { best = d; hit = p; }
       });
       // The explanation shows over the cloud (within ~2.7 SD of its centre)
-      // while it is still the picture at the top of the page, not once it
-      // has become the background.
-      if (!hit && free && progress < 0.3) {
-        var dx = x - shape.cx, dv = y - shape.cy;
+      // while it is still the picture at the top of the page.
+      if (!hit && free && top) {
+        var s = 1 + GROW * faded();
+        var dx = (pointer.x - shape.cx) / s, dv = (pointer.y - drift() - shape.cy) / s;
         var fu = (dx * shape.ct + dv * shape.st) / (2.7 * shape.sx), fv = (dv * shape.ct - dx * shape.st) / (2.7 * shape.sy);
         if (fu * fu + fv * fv < 1) hit = "about";
       }
     }
     var next = hit && hit !== "about" ? hit : null;
-    if (next !== hot) { hot = next; dirty = true; request(); }
+    if (next !== hot || (next && top !== hotTop)) { hot = next; hotTop = top; }
+    placeRing();
     var changed = hit !== shown;
     if (changed) {
       shown = hit;
@@ -281,9 +349,9 @@
       // other side where it would leave the screen), instead of riding the
       // waves with it.
       if (!changed) return;
-      var ax = hot.x, ay = hot.y + dy, gap = 12;
-      left = ax + gap + tw > vw - 8 ? ax - gap - tw : ax + gap;
-      topY = ay + gap + th > vh - 8 ? ay - gap - th : ay + gap;
+      var a = onScreen(hot, hotTop), gap = 12;
+      left = a[0] + gap + tw > vw - 8 ? a[0] - gap - tw : a[0] + gap;
+      topY = a[1] + gap + th > vh - 8 ? a[1] - gap - th : a[1] + gap;
       // Never past the right or bottom edge either (on narrow screens the
       // box can be wider than the space on both sides of the outlier).
       left = Math.min(left, vw - 8 - tw); topY = Math.min(topY, vh - 8 - th);
@@ -292,8 +360,8 @@
       // between its lowest point and the name, or just below the cloud where
       // that space is too small.
       var lowest = 0;
-      pts.forEach(function (p) { if (p.y > lowest) lowest = p.y; });
-      lowest += dy + 4;
+      pts.forEach(function (p) { lowest = Math.max(lowest, onScreen(p, true)[1]); });
+      lowest += 4;
       var name = document.querySelector(".hero h1"), below = name ? name.getBoundingClientRect().top : lowest + th + 24;
       left = Math.min(shape.cx - tw / 2, vw - 8 - tw);
       topY = Math.max(lowest + 6, (lowest + below - th) / 2);
@@ -335,8 +403,7 @@
   // the points settle onto it from the centre outwards, then the outliers
   // turn red with a ring spreading from each.
   var START = window.performance ? performance.now() : 0, RED_AT = 1450, BUILT = RED_AT + 800;
-  var FLASH = 900, flashAt = -1;
-  var dpr = 1, viewH = 0, progress = 0, pageFrac = 0;
+  var dpr = 1, bdpr = 1, backH = 0, progress = 0, pageFrac = 0;
 
   // How much of a mesh line to draw: segments up to `end`, the last of them
   // only up to the fraction `endF`. During the build-up `part` (0–1) of each
@@ -367,58 +434,50 @@
       paths[L].lineTo(xs[j - 1] + (xs[j] - xs[j - 1]) * f, ys[j - 1] + (ys[j] - ys[j - 1]) * f);
     }
   }
-  // Adds a circle of radius r around each red outlier to the path.
+  // Adds a circle of radius r around each red outlier of the top picture.
   function outlierCircles(c, r) {
     fringe.forEach(function (p) { c.moveTo(p.x + r, p.y); c.arc(p.x, p.y, r, 0, 2 * Math.PI); });
   }
 
-  function draw(now) {
-    place(progress);
-    var levels = narrow.matches ? { grey: 0.06, red: 0.35 } : { grey: 0.09, red: 0.5 };
-    var f = stage(progress, FADE);
-    var greyO = 1 + (levels.grey - 1) * f, redO = 1 + (levels.red - 1) * f;
-    // Over the whole page the view moves one screen down the cloud.
-    var dy = -pageFrac * H, t = now - START, building = buildUp && t < BUILT;
-
+  // The top picture, at full strength (its fading is the canvas's opacity).
+  function drawHero(now) {
+    placeHero();
+    var ctx = hctx, t = now - START, building = buildUp && t < BUILT;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, dy * dpr);
+    ctx.clearRect(0, 0, hero.width, hero.height);
+    // Drawn in screen coordinates, shifted to the canvas's box.
+    ctx.setTransform(dpr, 0, 0, dpr, -box.x * dpr, -box.y * dpr);
 
-    // Mesh, dissolving at its edges: one stroke per fade step. It fades out
-    // with the first scroll, before the zoom starts.
-    var gridO = greyO * (1 - stage(progress, GRID));
-    if (gridO > 0) {
-      var paths = [], L;
-      for (L = 1; L <= LEVELS; L++) paths[L] = new Path2D();
-      MESH.forEach(function (line) {
-        meshExtent(line, building ? easeInOut((t - Math.abs(line.at) * 90) / 1000) : 1);
-        meshSegments(paths, line);
-      });
-      ctx.strokeStyle = colour.dot;
-      ctx.lineWidth = 0.7;
-      for (L = 1; L <= LEVELS; L++) {
-        ctx.globalAlpha = gridO * 0.4 * L / LEVELS;
-        ctx.stroke(paths[L]);
-      }
+    // Mesh, dissolving at its edges: one stroke per fade step.
+    var paths = [], L;
+    for (L = 1; L <= LEVELS; L++) paths[L] = new Path2D();
+    MESH.forEach(function (line) {
+      meshExtent(line, building ? easeInOut((t - Math.abs(line.at) * 90) / 1000) : 1);
+      meshSegments(paths, line);
+    });
+    ctx.strokeStyle = colour.dot;
+    ctx.lineWidth = 0.7;
+    for (L = 1; L <= LEVELS; L++) {
+      ctx.globalAlpha = 0.4 * L / LEVELS;
+      ctx.stroke(paths[L]);
     }
 
-    // Grey points, filled as one shape so that overlapping points do not
-    // darken each other as the cloud fades. During the build-up each point
-    // fades in on its own.
+    // Grey points, filled as one shape. During the build-up each point fades
+    // in on its own.
     ctx.fillStyle = colour.dot;
-    var top = -dy - 4, bottom = -dy + viewH + 4;
+    var top = box.y - 4, bottom = box.y + box.h + 4;
     if (building) {
       pts.forEach(function (p) {
         var o = easeOut((t - p.delay) / 300);
         if (o <= 0 || p.y < top || p.y > bottom) return;
-        ctx.globalAlpha = greyO * o;
+        ctx.globalAlpha = o;
         ctx.beginPath();
         ctx.arc(p.x, p.y, 2.4, 0, 2 * Math.PI);
         ctx.fill();
       });
     } else {
-      ctx.globalAlpha = greyO;
+      ctx.globalAlpha = 1;
       ctx.beginPath();
       pts.forEach(function (p) {
         if (p.y < top || p.y > bottom) return;
@@ -431,30 +490,16 @@
     // Red outliers.
     var redIn = building ? easeOut((t - RED_AT) / 450) : 1;
     if (redIn > 0) {
-      ctx.globalAlpha = redO * redIn;
+      ctx.globalAlpha = redIn;
       ctx.fillStyle = colour.red;
       ctx.beginPath();
       outlierCircles(ctx, 3.3);
       ctx.fill();
     }
-    // The outlier under the pointer stands out at full strength, with a ring.
-    if (hot) {
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = colour.red;
-      ctx.beginPath();
-      ctx.arc(hot.x, hot.y, 4.2, 0, 2 * Math.PI);
-      ctx.fill();
-      ctx.globalAlpha = 0.7;
-      ctx.strokeStyle = colour.red;
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.arc(hot.x, hot.y, 9, 0, 2 * Math.PI);
-      ctx.stroke();
-    }
     // During the build-up a small ring marks each outlier, then spreads out
     // and fades as the outlier turns red.
     if (building) {
-      var q = (t - RED_AT) / 800, e = easeOut(q), scale = 0.4 + 2.2 * e;
+      var e = easeOut((t - RED_AT) / 800), scale = 0.4 + 2.2 * e;
       ctx.globalAlpha = 0.6 * (1 - e);
       ctx.strokeStyle = colour.red;
       ctx.lineWidth = 1.2 * scale;
@@ -462,45 +507,70 @@
       outlierCircles(ctx, 7 * scale);
       ctx.stroke();
     }
-    // Bright rings flash around the red outliers as the zoom begins.
-    if (flashAt >= 0 && now - flashAt < FLASH) {
-      var fe = easeOut((now - flashAt) / FLASH), fo, fs;
-      if (fe < 0.18) { fo = fe / 0.18; fs = 0.6 + 0.5 * fo; }
-      else { var g = (fe - 0.18) / 0.82; fo = 1 - g; fs = 1.1 + 2.1 * g; }
-      ctx.globalAlpha = fo;
-      ctx.strokeStyle = colour.flash;
-      ctx.lineWidth = 2 * fs;
-      ctx.beginPath();
-      outlierCircles(ctx, 7 * fs);
-      ctx.stroke();
-    }
     ctx.globalAlpha = 1;
   }
 
+  // The background. Its canvas fades in to the red level of levels(), so the
+  // red points are drawn at full strength and the grey ones in proportion.
+  // The grey points are filled as one shape, so that overlapping points do
+  // not darken each other.
+  function drawBack() {
+    placeBack();
+    var ctx = bctx, lv = levels();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.clearRect(0, 0, back.width, back.height);
+    ctx.setTransform(bdpr, 0, 0, bdpr, 0, 0);
+    ctx.fillStyle = colour.dot;
+    ctx.globalAlpha = lv.grey / lv.red;
+    ctx.beginPath();
+    pts.forEach(function (p) {
+      if (p.fringe || p.by < -4 || p.by > backH + 4) return;
+      ctx.moveTo(p.bx + 2.4, p.by);
+      ctx.arc(p.bx, p.by, 2.4, 0, 2 * Math.PI);
+    });
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = colour.red;
+    ctx.beginPath();
+    fringe.forEach(function (p) { ctx.moveTo(p.bx + 3.3, p.by); ctx.arc(p.bx, p.by, 3.3, 0, 2 * Math.PI); });
+    ctx.fill();
+  }
+
+  // Scrolling only sets the canvases' opacity, scale and position: the top
+  // picture fades out and grows, the background fades in, and both drift up
+  // by a screen over the whole page.
+  var setF = -1, setDy = NaN;
+  function applyScroll() {
+    var f = faded(), dy = Math.round(drift() * 10) / 10;
+    if (f === setF && dy === setDy) return;
+    setF = f; setDy = dy;
+    var shift = "translate3d(0," + dy + "px,0)";
+    if (!reduce) {
+      hero.style.opacity = 1 - f;
+      if ((f >= 1) !== (hero.style.visibility === "hidden")) hero.style.visibility = f >= 1 ? "hidden" : "";
+      hero.style.transform = shift + " scale(" + (1 + GROW * f) + ")";
+    }
+    back.style.opacity = levels().red * f;
+    back.style.transform = shift;
+  }
+
   /* -------------------------------------------------------------- frames */
-  // Scroll drives everything: over the first 60% of a screen the cloud
-  // zooms, fades and twirls into the background; over the whole page the
-  // view moves one screen down the cloud.
-  // Armed while the page is at the very top; the flash fires once when
-  // scrolling starts.
-  var atTop = window.scrollY <= 0, pageMax = 1;
-  function readScroll(now) {
+  var pageMax = 1;
+  function readScroll() {
     var y = window.scrollY;
     if (reduce) { progress = 1; pageFrac = 0; return; }
     progress = Math.min(1, Math.max(0, y / (0.6 * H)));
     pageFrac = Math.min(1, Math.max(0, y / pageMax));
-    if (y <= 0) atTop = true;
-    else if (atTop) { atTop = false; flashAt = now; }
   }
 
-  // One loop draws at most once per frame. It keeps running while the waves
-  // move, the build-up plays or a flash shows, and otherwise only runs when
-  // the page scrolls, resizes or changes theme.
-  // Advance the waves smoothly; one period takes ~7 s.
-  // - Paused while the cloud is a faded background (barely visible there);
-  //   the waves resume from where they stopped when scrolling back up.
-  // - Switched off for good if the device struggles (see judge()).
-  var queued = false, dirty = true, lastWave = 0, lastDraw = 0, lastFrame = 0;
+  // One loop updates at most once per frame. It keeps running while the
+  // waves move or the build-up plays, and otherwise only runs when the page
+  // scrolls, resizes or changes theme.
+  // The waves advance smoothly; one period takes ~7 s. They pause once the
+  // page is scrolled (and resume from where they stopped back at the top),
+  // and are switched off for good if the device struggles (see judge()).
+  var queued = false, dirty = true, backDirty = true, lastWave = 0, lastDraw = 0, lastFrame = 0;
   var wavesOn = !reduce, gaps = [], judged = reduce, SLOW = 24, maxDpr = 2;
   function request() {
     if (!queued) { queued = true; window.requestAnimationFrame(frame); }
@@ -509,8 +579,8 @@
   // taken over the first 40 frames of continuous motion. This covers putting
   // the picture on the screen, not just the script. If the median frame takes
   // longer than SLOW ms (under ~40 frames a second), the device is struggling:
-  // the waves stop for good, so the cloud only redraws while scrolling, and
-  // on touch screens the canvas drops to a lower resolution.
+  // the waves stop for good, and on touch screens the canvases drop to a
+  // lower resolution.
   function judge(now) {
     if (lastFrame && !(buildUp && now - START < BUILT)) {
       var gap = now - lastFrame;
@@ -529,32 +599,39 @@
     queued = false;
     if (!judged) judge(now);
     lastFrame = 0;
-    readScroll(now);
-    var waving = wavesOn && progress < 0.95;
-    var animating = (buildUp && now - START < BUILT) || (flashAt >= 0 && now - flashAt < FLASH);
-    // When only the waves move, draw at most ~60 times a second.
-    if (!dirty && !animating && waving && now - lastDraw < 15) { lastFrame = now; request(); return; }
+    readScroll();
+    applyScroll();
+    var waving = wavesOn && progress <= WAVES_UNTIL;
+    var animating = buildUp && now - START < BUILT;
+    if (backDirty) { drawBack(); backDirty = false; }
+    // When only the waves move, draw ~30 times a second: they move a point by
+    // well under a pixel per frame even then, so they look just as smooth at
+    // half the work.
+    if (!dirty && !animating && waving && now - lastDraw < 28) { lastFrame = now; request(); if (hoverDirty) hover(now); return; }
     if (waving && lastWave) phase += Math.min(now - lastWave, 100) / 1000 * (2 * Math.PI / 7);
     lastWave = waving ? now : 0;
-    // A pointer move alone changes nothing on the canvas.
-    if (dirty || waving || animating) {
-      draw(now);
-      dirty = false; lastDraw = now;
+    var drew = false;
+    if (!reduce && (dirty || waving || animating)) {
+      drawHero(now);
+      dirty = false; lastDraw = now; drew = true;
     }
-    // With the points in place, see what is under the pointer.
+    // With the points in place, see what is under the pointer; a marked
+    // outlier on the top picture rides the waves.
     if (hoverDirty) hover(now);
+    else if (drew && hot && hotTop) placeRing();
     // Keep going while something moves; the next frame then counts towards
     // judge().
-    if ((waving && wavesOn) || animating) { lastFrame = now; request(); }
+    if (waving || animating) { lastFrame = now; request(); }
   }
-  function redraw() { dirty = true; hoverDirty = true; request(); }
+  function update() { hoverDirty = true; request(); }
 
   function measurePage() { pageMax = Math.max(1, doc.scrollHeight - H); }
   function resize() {
-    var w = window.innerWidth;
+    var w = window.innerWidth, laidOut = false;
     // On phones the address bar shows and hides while scrolling, changing
-    // only the window height. The canvas is sized to the largest viewport
-    // (styles.css), so the cloud keeps its layout instead of jumping.
+    // only the window height. The background is sized to the largest
+    // viewport (styles.css) and the top picture's box is set in pixels, so the
+    // cloud keeps its layout instead of jumping.
     if (!(touch && w === W && H)) {
       W = w; H = window.innerHeight;
       // Where the text column leaves side margins of at least 100px, the
@@ -567,22 +644,34 @@
         textW = main.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
       }
       sxEnd = (W - textW) / 2 >= 100 ? (W + textW) / 4 / 3.2 : Math.min(W, 1100) * 0.13;
-      placedK = -1;
+      placedPhase = NaN; backPlaced = false; laidOut = true;
       measurePage();
+      shapeHero();
+      // The background is a screen taller than the largest viewport.
+      back.style.height = "calc(100vh + " + H + "px)";
+      back.style.height = "calc(100lvh + " + H + "px)";
     }
     dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
-    viewH = canvas.clientHeight || H;
-    var bw = Math.round((canvas.clientWidth || W) * dpr), bh = Math.round(viewH * dpr);
-    if (canvas.width !== bw || canvas.height !== bh) {
-      canvas.width = bw;
-      canvas.height = bh;
+    backH = back.clientHeight || 2 * H;
+    var cw = back.clientWidth || W;
+    // The background canvas is large, so it is kept to ~8 million pixels; it
+    // is faint enough that the lower resolution does not show.
+    bdpr = Math.min(dpr, Math.sqrt(8e6 / (cw * backH)));
+    function fit(c, wide, high, scale) {
+      var bw = Math.round(wide * scale), bh = Math.round(high * scale);
+      if (c.width === bw && c.height === bh) return false;
+      c.width = bw; c.height = bh;   // this also clears the canvas
+      return true;
     }
-    redraw();
+    if (fit(hero, box.w, box.h, dpr) || laidOut) dirty = true;
+    if (fit(back, cw, backH, bdpr) || laidOut) backDirty = true;
+    setF = -1;   // the background's strength depends on the width
+    update();
   }
   resize();
 
   /* -------------------------------------------------------------- events */
-  if (!reduce) window.addEventListener("scroll", redraw, { passive: true });
+  window.addEventListener("scroll", update, { passive: true });
   // The pointer: hovering with a mouse, tapping with a finger. A tapped text
   // box goes away with the next scroll.
   if (window.PointerEvent) {
@@ -595,16 +684,16 @@
     window.addEventListener("click", point);
   }
   window.addEventListener("scroll", function () {
-    if (pointer && pointer.touch) unpoint(); else if (pointer) { hoverDirty = true; request(); }
+    if (pointer && pointer.touch) unpoint();
   }, { passive: true });
   doc.addEventListener("mouseleave", unpoint);
   window.addEventListener("blur", unpoint);
   window.addEventListener("resize", resize);
   // The page height changes as fonts and content load.
-  if (window.ResizeObserver) new ResizeObserver(function () { measurePage(); redraw(); }).observe(document.body);
-  else window.addEventListener("load", function () { measurePage(); redraw(); });
+  if (window.ResizeObserver) new ResizeObserver(function () { measurePage(); update(); }).observe(document.body);
+  else window.addEventListener("load", function () { measurePage(); update(); });
   // Follow theme changes: the toggle sets data-theme, the system sets the scheme.
-  function retheme() { readColours(); redraw(); }
+  function retheme() { readColours(); dirty = true; backDirty = true; update(); }
   if (window.MutationObserver) new MutationObserver(retheme).observe(doc, { attributes: true, attributeFilter: ["data-theme"] });
   var scheme = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
   if (scheme) {

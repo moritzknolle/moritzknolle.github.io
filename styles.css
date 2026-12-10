@@ -10,7 +10,6 @@
   --accent-bg: #eef3f1;
   --intro-dot: #9aa0a6;   /* data art on the homepage (data-art.js) */
   --intro-red: #e34948;
-  --intro-flash: #e34948;   /* white would vanish on the light background */
 
   --serif: "Newsreader", Georgia, "Times New Roman", serif;
   --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
@@ -37,7 +36,6 @@
     --accent-bg: #16211e;
     --intro-dot: #8a9099;
     --intro-red: #e66767;
-    --intro-flash: #ffffff;
     --grain: url("assets/grain.png");
     color-scheme: dark;
   }
@@ -54,7 +52,6 @@
   --accent-bg: #16211e;
   --intro-dot: #8a9099;
   --intro-red: #e66767;
-  --intro-flash: #ffffff;
   --grain: url("assets/grain.png");
   color-scheme: dark;
 }
@@ -65,8 +62,7 @@
    data art. The tile is pre-rendered fractal noise (an SVG feTurbulence
    filter, saved as a 2x image) because phones are slow to compute the filter
    live.
-   The top bar blurs what is behind it, so it carries the same grain, pinned to
-   the screen so the two line up. */
+   The top bar blurs what is behind it, so it carries the same grain. */
 body::before {
   content: "";
   position: fixed;
@@ -139,18 +135,13 @@ h1, h2, h3 { font-weight: 500; letter-spacing: -0.015em; }
   background: color-mix(in srgb, var(--bg) 88%, transparent);
   background-image: var(--grain, none);
   background-size: 160px 160px;
-  background-attachment: fixed;
   backdrop-filter: saturate(160%) blur(10px);
 }
-/* On touch screens a fixed background would be repainted on every scrolled
-   frame (and iPhones ignore it). There the bar spans the full width at the
-   top of the screen, so its grain lines up without it. The bar also drops
-   its blur there: the blur is recomputed on every frame while the data art
-   animates behind it, and at this opacity it is barely visible anyway. */
+/* On touch screens the bar drops its blur: the blur is recomputed on every
+   scrolled frame, and at this opacity it is barely visible anyway. */
 @media (hover: none) and (pointer: coarse) {
   .topbar {
     background-color: color-mix(in srgb, var(--bg) 94%, transparent);
-    background-attachment: scroll;
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
@@ -329,7 +320,7 @@ p:last-child { margin-bottom: 0; }
   background: transparent;
   color: var(--muted);
   cursor: pointer;
-  transition: all .15s ease;
+  transition: color .15s ease, border-color .15s ease, background-color .15s ease;
 }
 .filters button:hover { color: var(--text); border-color: var(--faint); }
 .filters button.active {
@@ -422,9 +413,14 @@ footer {
 }
 
 /* ------------------------------------------------------------ data art */
-/* Homepage background (data-art.js): a fixed canvas behind the content, drawn
-   in the --intro-* colours. It is as tall as the largest viewport, so it still
-   covers the screen when a phone's address bar hides. */
+/* Homepage background (data-art.js): two fixed canvases behind the content,
+   drawn in the --intro-* colours. .dataart-hero is the picture at the top of
+   the page; data-art.js sizes it to just the cloud. .dataart-back is the
+   faint background it fades into: as tall as the largest viewport (so it
+   still covers the screen when a phone's address bar hides) plus a screen
+   (set by data-art.js), so it can drift up as the page scrolls. Scrolling
+   only changes their opacity and transform, so each is kept on its own
+   layer. */
 .dataart {
   position: fixed;
   top: 0;
@@ -434,7 +430,36 @@ footer {
   height: 100lvh;
   z-index: -1;
   pointer-events: none;
+  will-change: transform, opacity;
 }
+.dataart-back { opacity: 0; }
+
+/* Marks the red outlier under the pointer: a full-strength dot with a ring,
+   over the canvases (placed by data-art.js). */
+.art-ring {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  border: 1.2px solid color-mix(in srgb, var(--intro-red) 70%, transparent);
+  border-radius: 50%;
+  pointer-events: none;
+  visibility: hidden;
+}
+.art-ring::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 8.4px;
+  height: 8.4px;
+  border-radius: 50%;
+  background: var(--intro-red);
+}
+.art-ring.on { visibility: visible; }
 
 /* Text box shown when the pointer is over the data art: what the cloud shows,
    or a red outlier's (fictional) patient record. Placed by data-art.js. */
@@ -472,14 +497,14 @@ footer {
    screen to itself with the name just below it (set by the head script). */
 html.art-hero .hero { padding-top: 66vh; padding-top: 66svh; }
 
-/* The contact address that runs away from the pointer (main.js). Transforms
-   need a block-level box; while it is away it floats above the page. The
-   dash eases out without overshooting, so it stops exactly in the free spot
-   it picked; .shy-blink fades it out when it moves by vanishing instead. */
+/* The contact address that runs away from the pointer (main.js, which also
+   animates its dashes). Transforms need a block-level box; while it is away
+   it floats above the page. .shy-blink fades it out when it moves by
+   vanishing instead. */
 .shy {
   display: inline-block;
   position: relative;
-  transition: transform .38s cubic-bezier(.2, .9, .3, 1), opacity .13s ease;
+  transition: opacity .13s ease;
 }
 .shy-out { z-index: 4; }
 .shy-blink { opacity: 0; }
